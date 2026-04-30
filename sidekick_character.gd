@@ -8,12 +8,14 @@ var sk_db = sk_root.path_join("Database/Proto_Side_Kick_Data")
 
 var db: SQLite
 
-#@export_tool_button("Randomize", "Callable") var _rand = randomize
-#@export_tool_button("Clear", "Callable") var _clear = clear
-
 enum Species {
 	Human = 1,
-	Goblin
+	Goblin = 2,
+	Skeleton = 4,
+	Elf = 5,
+	Zombie = 6,
+	Unrestricted = 7,
+	Robot = 8
 }
 
 enum PartGroup {
@@ -147,10 +149,7 @@ var part_bones: Dictionary[Part, String] = {
 }
 
 @export_group("Combiner", "combiner_")
-#@export
-var combiner_merge: bool
-## Bake blends and disable runtime blending. Disabling this option will make meshes local to scene. See Godot issue #10402
-#@export var combiner_bake_blend: bool = true
+@export var combiner_merge: bool
 
 @export var filter_id: int:
 	set(value):
@@ -179,7 +178,6 @@ var body_shape_preset: String = "None":
 		queue_combine()
 
 var color_properties: Array
-
 var queued: bool
 var _properties: Array
 
@@ -190,7 +188,16 @@ func _ready() -> void:
 func init():
 	db = SQLite.new()
 	db.default_extension = ""
-	db.path = sk_db
+	
+	var db_path: String
+	
+	if OS.has_feature("editor"):
+		db_path = sk_db  
+	else:
+		var exe_dir = OS.get_executable_path().get_base_dir()
+		db_path = exe_dir.path_join("data/Side_Kick_Data.db")
+	
+	db.path = db_path
 	db.open_db()
 
 	db.query("select * from sk_color_property")
@@ -214,7 +221,7 @@ func combine():
 		skel.scene_file_path = ""
 		skel.reparent(self, false)
 		if Engine.is_editor_hint():
-			skel.owner = EditorInterface.get_edited_scene_root()
+			skel.owner = get_tree().edited_scene_root
 	else:
 		skel.reset_bone_poses()
 		var from_skel: Skeleton3D = load(sk_base_model).instantiate().find_child("*Skeleton*")
@@ -224,7 +231,8 @@ func combine():
 
 	for child in skel.get_children():
 		if child is MeshInstance3D and child.name.begins_with("SK_"):
-			skel.remove_child(child)
+			if child.name != "SK_HUMN_BASE_01_38WRAP_HU02": 
+				skel.remove_child(child)
 
 	var parts = self.parts.duplicate()
 	for group in part_presets:
@@ -251,64 +259,155 @@ func combine():
 			continue
 
 		var node: Node3D = res.instantiate()
-
 		var from_skel: Skeleton3D = node.find_child("*Skeleton*")
-		var mi: MeshInstance3D = from_skel.get_child(0)
-		mis.append(mi)
+		
+		if from_skel == null:
+			continue
+		
+		var part_meshes: Array[MeshInstance3D]
+		for child in from_skel.get_children():
+			if child is MeshInstance3D:
+				part_meshes.append(child)
+		
+		if part_meshes.is_empty():
+			continue
+		
+		for mi in part_meshes:
+			mis.append(mi)
 
-		for i in range(mi.skin.get_bind_count()):
-			var bone_name := mi.skin.get_bind_name(i)
-			if skel.find_bone(bone_name) != -1:
+		var bones_to_add: Array = []
+		var bones_to_add_names: Dictionary = {}
+		
+		for mi in part_meshes:
+			if mi.skin == null:
 				continue
+			for i in range(mi.skin.get_bind_count()):
+				var bone_name := mi.skin.get_bind_name(i)
+				
+				if bone_name.is_empty():
+					var bone_idx := mi.skin.get_bind_bone(i)
+					if bone_idx >= 0 and bone_idx < from_skel.get_bone_count():
+						bone_name = from_skel.get_bone_name(bone_idx)
+					else:
+						continue
+				
+				if skel.find_bone(bone_name) != -1:
+					continue
 
-			var from_bone := from_skel.find_bone(bone_name)
-			var to_bone := skel.add_bone(bone_name)
+				var from_bone := from_skel.find_bone(bone_name)
+				if from_bone == -1:
+					continue
 
-			var parent_name = from_skel.get_bone_name(from_skel.get_bone_parent(from_bone))
-			var parent_idx = skel.find_bone(parent_name)
-			if parent_idx == -1:
-				push_warning("missing parent bone %s" % parent_name)
-			skel.set_bone_parent(to_bone, parent_idx)
+				if not bones_to_add_names.has(bone_name):
+					bones_to_add.append({
+						"name": bone_name,
+						"from_bone": from_bone,
+						"from_skel": from_skel
+					})
+					bones_to_add_names[bone_name] = true
 
-			skel.set_bone_rest(to_bone, from_skel.get_bone_rest(from_bone))
-			skel.set_bone_pose(to_bone, from_skel.get_bone_pose(from_bone))
+				var ancestor_idx := from_skel.get_bone_parent(from_bone)
+				while ancestor_idx != -1:
+					var ancestor_name := from_skel.get_bone_name(ancestor_idx)
+					if skel.find_bone(ancestor_name) != -1:
+						break
+					if not bones_to_add_names.has(ancestor_name):
+						bones_to_add.append({
+							"name": ancestor_name,
+							"from_bone": ancestor_idx,
+							"from_skel": from_skel
+						})
+						bones_to_add_names[ancestor_name] = true
+					ancestor_idx = from_skel.get_bone_parent(ancestor_idx)
 
-		for idx in range(mi.get_blend_shape_count()):
-			var blend_shape_name: String = mi.mesh.get_blend_shape_name(idx)
-			var arr = blend_shape_name.split(".")
-			if arr.size() > 1:
-				mi.mesh.set_blend_shape_name(idx, arr[1])
+		var max_passes = 10
+		var pass_count = 0
+		
+		while bones_to_add.size() > 0 and pass_count < max_passes:
+			var added_this_pass = false
+			var remaining_bones: Array = []
+			
+			for bone_data in bones_to_add:
+				var bone_name = bone_data.name
+				var from_bone = bone_data.from_bone
+				var bone_from_skel = bone_data.from_skel
+				
+				var parent_bone_idx = bone_from_skel.get_bone_parent(from_bone)
+				var can_add = true
+				
+				if parent_bone_idx != -1:
+					var parent_name = bone_from_skel.get_bone_name(parent_bone_idx)
+					if skel.find_bone(parent_name) == -1:
+						can_add = false
+				
+				if can_add:
+					var to_bone := skel.add_bone(bone_name)
+					var parent_idx = -1
+					
+					if parent_bone_idx != -1:
+						var parent_name = bone_from_skel.get_bone_name(parent_bone_idx)
+						parent_idx = skel.find_bone(parent_name)
+					
+					skel.set_bone_parent(to_bone, parent_idx)
+					var source_global_rest: Transform3D = bone_from_skel.get_bone_global_rest(from_bone)
+					if parent_idx != -1:
+						var target_parent_global: Transform3D = skel.get_bone_global_rest(parent_idx)
+						skel.set_bone_rest(to_bone, target_parent_global.affine_inverse() * source_global_rest)
+					else:
+						skel.set_bone_rest(to_bone, source_global_rest)
+					skel.set_bone_pose(to_bone, Transform3D())
+					added_this_pass = true
+				else:
+					remaining_bones.append(bone_data)
+			
+			bones_to_add = remaining_bones
+			pass_count += 1
 
-		apply_blend_shapes(skel, mi, blends)
-
-		## duplicating meshes breaks blend shape
-		## https://github.com/godotengine/godot/issues/10402
-		#if combiner_bake_blend:
-			#mi.mesh = mi.bake_mesh_from_current_blend_shape_mix()
-		#else:
-			#from_mi.mesh.resource_local_to_scene = true
+		for mi in part_meshes:
+			for idx in range(mi.get_blend_shape_count()):
+				var blend_shape_name: String = mi.mesh.get_blend_shape_name(idx)
+				var arr = blend_shape_name.split(".")
+				if arr.size() > 1:
+					mi.mesh.set_blend_shape_name(idx, arr[1])
 
 	apply_blend_rig_movement(skel, blends)
 
 	for mi in mis:
 		for surface in range(mi.mesh.get_surface_count()):
 			mi.set_surface_override_material(surface, material)
+
+		if mi.skin:
+			var old_skin := mi.skin
+			var src_skel: Skeleton3D = mi.get_parent()
+			var new_skin := Skin.new()
+			for i in range(old_skin.get_bind_count()):
+				var bone_name := old_skin.get_bind_name(i)
+				if bone_name.is_empty():
+					var bone_idx := old_skin.get_bind_bone(i)
+					if bone_idx >= 0 and bone_idx < src_skel.get_bone_count():
+						bone_name = src_skel.get_bone_name(bone_idx)
+				new_skin.add_named_bind(bone_name, old_skin.get_bind_pose(i))
+			mi.skin = new_skin
+
 		mi.owner = null
 		mi.reparent(skel, false)
 		if Engine.is_editor_hint():
-			mi.owner = EditorInterface.get_edited_scene_root()
+			mi.owner = get_tree().edited_scene_root
 
-#for mesh in meshes:
-	#for i in range(mesh.get_blend_shape_count()):
-		#var bs_name: String = mesh.get_blend_shape_name(i)
-		#var exists: bool
-		#for j in range(merged_mesh.get_blend_shape_count()):
-			#if merged_mesh.get_blend_shape_name(i) == bs_name:
-				#print("exists")
-				#exists = true
-				#break
-		#if not exists:
-			#merged_mesh.add_blend_shape(bs_name)
+		if mi.skin:
+			for i in range(mi.skin.get_bind_count()):
+				var bone_name := mi.skin.get_bind_name(i)
+				var bone_idx := skel.find_bone(bone_name)
+				if bone_idx != -1:
+					mi.skin.set_bind_pose(i, skel.get_bone_global_rest(bone_idx).affine_inverse())
+
+		if mi.mesh and mi.mesh.get_blend_shape_count() > 0:
+			apply_blend_shapes(skel, mi, blends)
+
+	for child in skel.get_children():
+		if child is MeshInstance3D and child.mesh and child.mesh.get_blend_shape_count() > 0:
+			if not mis.has(child):
+				apply_blend_shapes(skel, child, blends)
 
 	if combiner_merge:
 		var mi := MeshInstance3D.new()
@@ -319,16 +418,13 @@ func combine():
 				mm.add_surface_from_arrays(
 					Mesh.PRIMITIVE_TRIANGLES,
 					mesh.mesh.surface_get_arrays(surface),
-					#mesh.surface_get_blend_shape_arrays(surface)
 				)
-
 				mm.surface_set_material(mm.get_surface_count() - 1, material)
-
 			skel.remove_child(mesh)
 
 		skel.add_child(mi)
 		if Engine.is_editor_hint():
-			mi.owner = EditorInterface.get_edited_scene_root()
+			mi.owner = get_tree().edited_scene_root
 
 func get_blend_shapes() -> Dictionary[BlendShape, float]:
 	var blends: Dictionary[BlendShape, float] = {
@@ -342,10 +438,12 @@ func get_blend_shapes() -> Dictionary[BlendShape, float]:
 		return blends
 
 	db.query("select * from sk_body_shape_preset where name = '%s'" % body_shape_preset)
+	
 	if db.query_result.size() < 1:
-		push_warning("reset missing body shape preset %s" % body_shape_preset)
+		push_warning("Body shape preset not found: %s" % body_shape_preset)
 		body_shape_preset = "None"
 		return blends
+		
 	var preset = db.query_result[0]
 
 	var body_size = int(preset["body_size"]) / 100.0
@@ -357,10 +455,19 @@ func get_blend_shapes() -> Dictionary[BlendShape, float]:
 	return blends
 
 func apply_blend_shapes(sk: Skeleton3D, mi: MeshInstance3D, blends: Dictionary[BlendShape, float]):
-	mi.set("blend_shapes/defaultHeavy", blends[BlendShape.Heavy])
-	mi.set("blend_shapes/defaultSkinny", blends[BlendShape.Skinny])
-	mi.set("blend_shapes/masculineFeminine", blends[BlendShape.Feminine])
-	mi.set("blend_shapes/defaultBuff", blends[BlendShape.Bulk])
+	for i in range(mi.mesh.get_blend_shape_count()):
+		var name = mi.mesh.get_blend_shape_name(i)
+		match name:
+			"defaultHeavy":
+				mi.set_blend_shape_value(i, blends[BlendShape.Heavy])
+			"defaultSkinny":
+				mi.set_blend_shape_value(i, blends[BlendShape.Skinny])
+			"masculineFeminine":
+				mi.set_blend_shape_value(i, blends[BlendShape.Feminine])
+			"defaultBuff":
+				mi.set_blend_shape_value(i, blends[BlendShape.Bulk])
+			_:
+				mi.set_blend_shape_value(i, 0.0)
 
 func apply_blend_rig_movement(sk: Skeleton3D, blends: Dictionary[BlendShape, float]):
 	var offsets: Dictionary[int, Vector3]
@@ -382,7 +489,6 @@ func apply_blend_rig_movement(sk: Skeleton3D, blends: Dictionary[BlendShape, flo
 		rotations.get_or_add(idx, Vector3.ZERO)
 		rotations[idx] += rotation
 
-	# TODO this isn't entirely right (or we're just missing rotation)
 	for idx in offsets:
 		if offsets[idx].is_zero_approx():
 			continue
@@ -397,18 +503,6 @@ func apply_blend_rig_movement(sk: Skeleton3D, blends: Dictionary[BlendShape, flo
 		rest.origin += rotation * offsets[idx]
 
 		sk.set_bone_rest(idx, rest)
-
-	# TODO this is completely wrong
-	#for idx in rotations:
-		#var rest := sk.get_bone_rest(idx)
-		#var parent_origin := sk.get_bone_global_rest(sk.get_bone_parent(idx)).origin
-		#var bone_dir := parent_origin.direction_to(sk.get_bone_global_rest(idx).origin)
-#
-		#var rotation = rotations[idx]
-		#if rotation != Vector3.ZERO:
-			#rest.basis = Basis(rotation.normalized(), rotation.length())
-			##rest.basis = rest.basis.rotated(rotation.normalized(), rotation.length())
-		#sk.set_bone_rest(idx, rest)
 
 	sk.reset_bone_poses()
 
@@ -523,7 +617,6 @@ func _get_property_list():
 				"hint": PROPERTY_HINT_ENUM,
 				"hint_string": hint,
 			})
-
 
 	_properties.append({
 		"name": "Colors",
@@ -653,9 +746,12 @@ func query_parts(type: Part):
 
 func load_part_preset(group: PartGroup, name: String, out: Dictionary[Part, String]):
 	db.query("select * from sk_part_preset where name = '%s' and part_group = %d" % [name, group])
+	
+	if db.query_result.size() < 1:
+		push_warning("Part preset not found: %s for group %d" % [name, group])
+		return
+		
 	var preset = db.query_result[0]
-	var ptr_species = preset["ptr_species"]
-	var part_group = preset["part_group"]
 
 	db.query("select * from sk_part p inner join sk_part_preset_row r on p.name = r.part_name where r.ptr_part_preset = %d" % preset["id"])
 
@@ -710,6 +806,9 @@ func color_from_prop(prop: String) -> Variant:
 
 func get_color_prop(color: int) -> Dictionary:
 	var i = color_properties.find_custom(func(p): return p["id"] == color)
+	if i == -1:
+		push_warning("Color property not found for id: %d" % color)
+		return {}
 	return color_properties[i]
 
 func get_material() -> StandardMaterial3D:
@@ -717,18 +816,31 @@ func get_material() -> StandardMaterial3D:
 	if image.is_compressed():
 		image.decompress()
 	var final_colors := colors.duplicate()
+	
 	for group in color_presets:
 		if color_presets[group] == "None":
 			continue
-		db.query("select id from sk_color_preset where name = '%s' and color_group = %d" % [color_presets[group], group])
+			
+		var query_string = "select id from sk_color_preset where name = '%s' and color_group = %d and ptr_species = %d" % [color_presets[group], group, species]
+		db.query(query_string)
+		
+		if db.query_result.size() < 1:
+			push_warning("Color preset not found: %s for group %d" % [color_presets[group], group])
+			continue
+			
 		load_color_preset(db.query_result[0]["id"], final_colors)
 
 	for id in final_colors:
 		if final_colors[id] == Color.TRANSPARENT:
 			continue
 		var prop = get_color_prop(id)
+		
+		if prop.is_empty():
+			push_warning("Color property not found for id: %d" % id)
+			continue
+			
 		var u = prop["u"] * 2
-		var v = prop["v"] * 2 * -1 + 31 # unity (0,0) is bottom left
+		var v = prop["v"] * 2 * -1 + 31
 		image.set_pixel(u, v, final_colors[id])
 		image.set_pixel(u + 1, v, final_colors[id])
 		image.set_pixel(u, v - 1, final_colors[id])
