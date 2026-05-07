@@ -3,46 +3,48 @@ class_name SidekickCreatorPlugin extends EditorPlugin
 
 var import_plugin: SidekickCreatorScenePostImportPlugin
 
-const setting_bone_map = "addons/sidekick_creator/bone_map"
-const setting_skeleton_name = "addons/sidekick_creator/skeleton_name"
+const SETTING_BONE_MAP: String = "addons/sidekick_creator/bone_map"
+const SETTIG_BONE_MAP_DEFAULT: String = "res://addons/sidekick_creator/sidekick_bone_map.tres"
 
-const setting_sidekick_root = "addons/sidekick_creator/sidekick_root"
-const setting_sidekick_root_default = "res://Assets/Synty/SidekickCharacters/"
+const SETTING_SKELETON_NAME: String = "addons/sidekick_creator/skeleton_name"
+const SETTING_SKELETON_NAME_DEFAULT: String = "GeneralSkeleton"
+
+const SETTING_SIDEKICK_ROOT: String = "addons/sidekick_creator/sidekick_root"
+const SETTING_SIDEKICK_ROOT_DEFAULT: String = "res://Assets/Synty/SidekickCharacters/"
 
 func _enter_tree():
 	import_plugin = SidekickCreatorScenePostImportPlugin.new()
 	add_scene_post_import_plugin(import_plugin)
 
-	if not ProjectSettings.has_setting(setting_bone_map):
-		ProjectSettings.set_setting(setting_bone_map, "res://addons/sidekick_creator/sidekick_bone_map.tres")
+	if not ProjectSettings.has_setting(SETTING_BONE_MAP):
+		ProjectSettings.set_setting(SETTING_BONE_MAP, SETTIG_BONE_MAP_DEFAULT)
 	ProjectSettings.add_property_info({
-		"name": setting_bone_map,
+		"name": SETTING_BONE_MAP,
 		"type": TYPE_STRING,
-		"usage": PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_EDITOR,
 		"hint": PROPERTY_HINT_FILE,
 		"hint_string": "*.res,*.tres",
+#		"usage": PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_EDITOR,
 	})
-	ProjectSettings.set_initial_value(setting_bone_map, "res://addons/sidekick_creator/sidekick_bone_map.tres")
+	ProjectSettings.set_initial_value(SETTING_BONE_MAP, SETTIG_BONE_MAP_DEFAULT)
 
-	if not ProjectSettings.has_setting(setting_skeleton_name):
-		ProjectSettings.set_setting(setting_skeleton_name, "GeneralSkeleton")
+	if not ProjectSettings.has_setting(SETTING_SKELETON_NAME):
+		ProjectSettings.set_setting(SETTING_SKELETON_NAME, SETTING_SKELETON_NAME_DEFAULT)
 	ProjectSettings.add_property_info({
-		"name": setting_skeleton_name,
+		"name": SETTING_SKELETON_NAME,
 		"type": TYPE_STRING,
-		"usage": PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_EDITOR
+#		"usage": PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_EDITOR
 	})
-	ProjectSettings.set_initial_value(setting_skeleton_name, "GeneralSkeleton")
+	ProjectSettings.set_initial_value(SETTING_SKELETON_NAME, SETTING_SKELETON_NAME_DEFAULT)
 
-
-	if not ProjectSettings.has_setting(setting_sidekick_root):
-		ProjectSettings.set_setting(setting_sidekick_root, setting_sidekick_root_default)
+	if not ProjectSettings.has_setting(SETTING_SIDEKICK_ROOT):
+		ProjectSettings.set_setting(SETTING_SIDEKICK_ROOT, SETTING_SIDEKICK_ROOT_DEFAULT)
 	ProjectSettings.add_property_info({
-		"name": setting_sidekick_root,
+		"name": SETTING_SIDEKICK_ROOT,
 		"type": TYPE_STRING,
 		"hint": PROPERTY_HINT_DIR,
-		"usage": PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_EDITOR
+#		"usage": PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_EDITOR
 	})
-	ProjectSettings.set_initial_value(setting_sidekick_root, setting_sidekick_root_default)
+	ProjectSettings.set_initial_value(SETTING_SIDEKICK_ROOT, SETTING_SIDEKICK_ROOT_DEFAULT)
 
 func _exit_tree():
 	remove_scene_post_import_plugin(import_plugin)
